@@ -9,6 +9,8 @@ const { sendOtpSms } = require("../services/sms.service");
 
 const Address = require("../models/Address");
 const StoreSettings = require("../models/StoreSettings");
+const DeliveryCharge = require("../models/deliveryCharge.model");
+const { getDistanceKm: calculateDeliveryDistance } = require("../services/delivery.service");
 
 const ACCESS_MINUTES = Number(process.env.ACCESS_TOKEN_MINUTES || 1000000000);
 const REFRESH_DAYS = Number(process.env.REFRESH_TOKEN_DAYS || 30);
@@ -245,136 +247,6 @@ exports.verifyOtp = async (req, res, next) => {
   }
 };
 
-// PUT /api/auth/complete-profile
-exports.completeProfile = async (req, res, next) => {
-  try {
-    const {
-      firstName,
-      lastName,
-      email,
-      language,
-      address,
-      latitude,
-      longitude,
-      label,
-    } = req.body;
-
-    if (!firstName?.trim() || !lastName?.trim()) {
-      return res.status(400).json({
-        success: false,
-        message: "First name and last name are required.",
-      });
-    }
-
-    if (
-      email &&
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Enter a valid email address.",
-      });
-    }
-
-    const hasAddress =
-      typeof address === "string" && address.trim().length > 0;
-
-    const hasCoordinates =
-      Number.isFinite(latitude) &&
-      Number.isFinite(longitude) &&
-      latitude >= -90 &&
-      latitude <= 90 &&
-      longitude >= -180 &&
-      longitude <= 180;
-
-    if (!hasAddress || !hasCoordinates) {
-      return res.status(400).json({
-        success: false,
-        message: "A delivery address and valid location coordinates are required.",
-      });
-    }
-
-    // Load the store configuration for delivery-area validation.
-    const StoreSettings = require("../models/StoreSettings");
-    const settings = await StoreSettings.findOne();
-
-    if (!settings || !settings.isActive) {
-      return res.status(503).json({
-        success: false,
-        message: "The store is currently unavailable.",
-      });
-    }
-
-    const distanceKm = getDistanceKm(
-      latitude,
-      longitude,
-      settings.latitude,
-      settings.longitude
-    );
-
-    const radiusKm =
-      settings.radiusUnit === "meter"
-        ? settings.radius / 1000
-        : settings.radius;
-
-    if (distanceKm > radiusKm) {
-      return res.status(400).json({
-        success: false,
-        message: "Your address is outside the delivery area.",
-        data: { distanceKm: Number(distanceKm.toFixed(2)) },
-      });
-    }
-
-    const user = await User.findById(req.user.id);
-
-    if (!user || !user.phoneVerified) {
-      return res.status(401).json({
-        success: false,
-        message: "Please verify your phone number first.",
-      });
-    }
-
-    user.firstName = firstName.trim();
-    user.lastName = lastName.trim();
-    user.email = email?.trim().toLowerCase() || undefined;
-    user.language = language === "ur" ? "ur" : "en";
-    user.addresses = [
-      {
-        label: ["HOME", "WORK", "OTHER"].includes(label) ? label : "HOME",
-        addressLine: address.trim(),
-        latitude,
-        longitude,
-        isDefault: true,
-      },
-    ];
-    user.profileCompleted = true;
-
-    await user.save();
-
-    return res.json({
-      success: true,
-      message: "Profile completed successfully.",
-      data: { user: publicUser(user) },
-    });
-  } catch (error) {
-    next(error);
-  }
-};
-
-function getDistanceKm(lat1, lon1, lat2, lon2) {
-  const toRad = (value) => (value * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) *
-      Math.cos(toRad(lat2)) *
-      Math.sin(dLon / 2) ** 2;
-
-  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
-
 // POST /api/auth/refresh
 exports.refresh = async (req, res, next) => {
   try {
@@ -495,27 +367,7 @@ exports.adminLogin = async (req, res, next) => {
   }
 };
 
-// Calculate distance between two GPS coordinates in kilometers.
-function calculateDistance(lat1, lon1, lat2, lon2) {
-  const toRadians = (degrees) => (degrees * Math.PI) / 180;
-  const earthRadiusKm = 6371;
-
-  const dLat = toRadians(lat2 - lat1);
-  const dLon = toRadians(lon2 - lon1);
-
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRadians(lat1)) *
-      Math.cos(toRadians(lat2)) *
-      Math.sin(dLon / 2) ** 2;
-
-  return (
-    earthRadiusKm *
-    2 *
-    Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
-  );
-}
-
+// PUT /api/auth/complete-profile
 exports.completeProfile = async (req, res) => {
   try {
     const userId = req.user?.userId;
@@ -553,29 +405,27 @@ console.log( req.user);
       });
     }
 
-    // Require GPS coordinates for delivery-radius validation.
+    // Require GPS coordinates for delivery-area validation.
     const lat = Number(latitude);
     const lon = Number(longitude);
 
-    // if (
-    //   latitude === undefined ||
-    //   latitude === null ||
-    //   latitude === "" ||
-    //   longitude === undefined ||
-    //   longitude === null ||
-    //   longitude === "" ||
-    //   !Number.isFinite(lat) ||
-    //   !Number.isFinite(lon) ||
-    //   lat < -90 ||
-    //   lat > 90 ||
-    //   lon < -180 ||
-    //   lon > 180
-    // ) {
-    //   return res.status(400).json({
-    //     success: false,
-    //     message: "A valid delivery location is required.",
-    //   });
-    // }
+    if (
+      !["number", "string"].includes(typeof latitude) ||
+      !["number", "string"].includes(typeof longitude) ||
+      (typeof latitude === "string" && !latitude.trim()) ||
+      (typeof longitude === "string" && !longitude.trim()) ||
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lon) ||
+      lat < -90 ||
+      lat > 90 ||
+      lon < -180 ||
+      lon > 180
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "A valid delivery location is required.",
+      });
+    }
 
     if (!address?.trim()) {
       return res.status(400).json({
@@ -607,58 +457,38 @@ console.log( req.user);
         message: "This account is inactive.",
       });
     }
-        //prod its need to be updated as delivery area validation
-    // // Find the active store configuration.
-    // const store = await StoreSettings.findOne({
-    // });
-    // console.log("Active store configuration:", store);
+    const store = await StoreSettings.findOne();
+    if (
+      !store ||
+      !Number.isFinite(store.lat) ||
+      Math.abs(store.lat) > 90 ||
+      !Number.isFinite(store.lon) ||
+      Math.abs(store.lon) > 180
+    ) {
+      return res.status(503).json({
+        success: false,
+        message: "Delivery service is not configured correctly.",
+      });
+    }
 
-    // if (!store) {
-    //   return res.status(503).json({
-    //     success: false,
-    //     message: "Delivery service is currently unavailable in your area.",
-    //   });
-    // }
+    const deliveryCharge = await DeliveryCharge.findOne();
+    const lastTier = deliveryCharge?.tiers?.[deliveryCharge.tiers.length - 1];
+    if (!lastTier || !Number.isFinite(lastTier.maxKm) || lastTier.maxKm <= 0) {
+      return res.status(503).json({
+        success: false,
+        message: "The delivery area is not configured.",
+      });
+    }
 
-    // // Assumes StoreSettings uses lat, lon, and radius in kilometers.
-    // const storeLat = Number(store.lat);
-    // const storeLon = Number(store.lon);
-    // console.log("Store location and radius:", { storeLat, storeLon, radiusKm });
-
-    // if (
-    //   !Number.isFinite(storeLat) ||
-    //   !Number.isFinite(storeLon) ||
-    //   storeLat < -90 ||
-    //   storeLat > 90 ||
-    //   storeLon < -180 ||
-    //   storeLon > 180 
-    // ) {
-    //   console.error("Invalid active store location configuration.");
-
-    //   return res.status(503).json({
-    //     success: false,
-    //     message: "Delivery service is not configured correctly.",
-    //   });
-    // }
-
-    // const distanceKm = calculateDistance(
-    //   storeLat,
-    //   storeLon,
-    //   lat,
-    //   lon
-    // );
-
-    // if (distanceKm > radiusKm) {
-    //   return res.status(400).json({
-    //     success: false,
-    //     code: "OUTSIDE_DELIVERY_AREA",
-    //     message: "Sorry, your address is outside our delivery area.",
-    //     data: {
-    //       distanceKm: Number(distanceKm.toFixed(2)),
-    //       radiusKm,
-    //     },
-    //   });
-    // }
+    const distanceKm = calculateDeliveryDistance(store.lat, store.lon, lat, lon);
+    if (distanceKm >= lastTier.maxKm) {
+      return res.status(400).json({
+        success: false,
+        code: "OUTSIDE_DELIVERY_AREA",
+        message: "Sorry, your address is outside our delivery area.",
+        data: { distanceKm: Number(distanceKm.toFixed(2)) },
+      });
+    }
 
     // Update the profile only after all validations pass.
     user.firstName = firstName.trim();

@@ -146,6 +146,7 @@ async function validateDeliverySlot(dateString, slotId) {
 module.exports = {
   MAX_ADVANCE_DAYS,
   calculateDeliveryCharge,
+  getDistanceKm,
   getAvailableSlots,
   getUpcomingSlots,
   validateDeliverySlot,
